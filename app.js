@@ -460,10 +460,17 @@ function mxHTML() {
 function usersHTML() {
   const list = Object.entries(S.users).sort((a, b) => String(a[1].groupId).localeCompare(String(b[1].groupId)) || String(a[1].sid || '').localeCompare(String(b[1].sid || '')));
   if (!list.length) return '<p class="note">尚無學生加入。</p>';
-  return `<table class="ut"><thead><tr><th>姓名</th><th>學號</th><th>Email</th><th>組別</th></tr></thead><tbody>${list.map(([id, u]) => `<tr><td>${esc(u.name)}</td><td>${esc(u.sid || '')}</td><td class="em">${esc(u.email || '')}</td><td><select data-uid="${esc(id)}" aria-label="${esc(u.name)} 的組別"><option value="">（未分組）</option>${groups().map((g) => `<option value="${esc(g.id)}" ${u.groupId === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
+  return `<table class="ut"><thead><tr><th>姓名</th><th>學號</th><th>Email</th><th>組別</th><th>操作</th></tr></thead><tbody>${list.map(([id, u]) => `<tr><td>${esc(u.name)}</td><td>${esc(u.sid || '')}</td><td class="em">${esc(u.email || '')}</td><td><select data-uid="${esc(id)}" aria-label="${esc(u.name)} 的組別"><option value="">（未分組）</option>${groups().map((g) => `<option value="${esc(g.id)}" ${u.groupId === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></td><td><button class="ghost delu" data-deluid="${esc(id)}">刪除</button></td></tr>`).join('')}</tbody></table>`;
 }
 function updateTeacher() { $('#mxbox').innerHTML = mxHTML(); if (!$('#ubox').contains(document.activeElement)) { $('#ubox').innerHTML = usersHTML(); bindUsers(); } }
-function bindUsers() { $$('#ubox select').forEach((s) => (s.onchange = async () => { const u = S.users[s.dataset.uid]; try { await setDoc(doc(db, 'users', s.dataset.uid), { ...u, groupId: s.value || null, at: Date.now() }); toast('已調整組別'); } catch (e) { toast(errText(e)); } })); }
+function bindUsers() {
+  $$('#ubox [data-deluid]').forEach((b) => (b.onclick = async () => {
+    const uid = b.dataset.deluid, u = S.users[uid] || {};
+    if (uid === S.u.uid) { toast('不能刪除自己的帳號'); return; }
+    if (b.dataset.c !== '1') { b.dataset.c = '1'; b.textContent = '確定刪除？'; setTimeout(() => { if (b.isConnected) { b.dataset.c = ''; b.textContent = '刪除'; } }, 4000); return; }
+    try { await deleteDoc(doc(db, 'users', uid)); b.blur(); delete S.users[uid]; $('#ubox').innerHTML = usersHTML(); bindUsers(); $('#mxbox').innerHTML = mxHTML(); toast(`已從名單移除 ${u.name || ''}`); } catch (e) { toast(errText(e)); }
+  }));
+  $$('#ubox select').forEach((s) => (s.onchange = async () => { const u = S.users[s.dataset.uid]; try { await setDoc(doc(db, 'users', s.dataset.uid), { ...u, groupId: s.value || null, at: Date.now() }); toast('已調整組別'); } catch (e) { toast(errText(e)); } })); }
 function renderTeacher() {
   const c = S.cfg;
   $('#app').innerHTML = `<section class="band hero"><div class="wrap"><h1>教師後台</h1><p>管理組別、設定全部完成的截止日、查看各組進度與給回饋。</p></div></section>
