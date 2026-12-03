@@ -3,11 +3,17 @@ import { SECS, DEFAULT_GROUPS, MAX_IMGS, parseBlocks, BULLET, hasContent } from 
 import { exportPptx } from './pptx.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, signOut, updateProfile } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { getFirestore, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, addDoc, getDocs, query, where, increment, Timestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, addDoc, getDocs, query, where, increment, Timestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
-const db = getFirestore(fbApp);
+let db;
+try { db = initializeFirestore(fbApp, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); } catch (e) { db = getFirestore(fbApp); }
+
+// LINE 內建瀏覽器無法使用 Google 登入 → 自動改用外部瀏覽器開啟
+const UA = navigator.userAgent || '';
+if (/\bLine\//i.test(UA) && !/openExternalBrowser=1/.test(location.search)) location.replace(location.pathname + '?openExternalBrowser=1' + location.hash);
+const inApp = /\bLine\/|FBAN|FBAV|Instagram|MicroMessenger|; wv\)/i.test(UA);
 
 /* ---------- 工具 ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -24,12 +30,12 @@ const errText = (e) => {
   return ({
     'auth/invalid-email': 'Email 格式不正確', 'auth/email-already-in-use': '這個 Email 已註冊，請直接登入', 'auth/weak-password': '密碼至少 6 個字元',
     'auth/invalid-credential': 'Email 或密碼錯誤', 'auth/wrong-password': 'Email 或密碼錯誤', 'auth/user-not-found': '查無此帳號', 'auth/too-many-requests': '嘗試太多次，請稍後再試',
-    'auth/popup-closed-by-user': '登入視窗已關閉', 'auth/unauthorized-domain': '此網址尚未加入 Firebase 授權網域（請通知老師）', 'permission-denied': '沒有權限（可能已過截止時間，或不是本組成員）',
+    'auth/popup-closed-by-user': '登入視窗已關閉', 'auth/unauthorized-domain': '此網址尚未加入 Firebase 授權網域（請通知老師）', 'permission-denied': '沒有權限（可能已過截止時間，或不是本組成員）', 'resource-exhausted': 'Firebase 今日免費額度已用完，請通知老師', 'unavailable': '網路不穩，連不上資料庫，請稍後再試', 'auth/popup-blocked': '登入視窗被瀏覽器擋住，請允許彈出視窗後再試', 'auth/network-request-failed': '網路連線失敗，請檢查網路', 'auth/web-storage-unsupported': '這個瀏覽器不支援登入，請改用 Chrome 或 Safari', 'auth/operation-not-supported-in-this-environment': '請改用 Chrome 或 Safari 開啟網站',
   })[c] || '發生錯誤：' + (c || (e && e.message) || '');
 };
 
 /* ---------- 狀態 ---------- */
-const S = { u: null, cfg: undefined, plans: {}, users: {}, fb: {}, imgs: [], imgsG: null, ready: false, sec: null, unsubs: [], imgUnsub: null, busy: false };
+const S = { u: null, cfg: undefined, plans: {}, users: {}, fb: {}, imgs: [], imgsG: null, secs: {}, secUnsub: null, ready: false, sec: null, unsubs: [], imgUnsub: null, busy: false };
 const ED = { key: null };
 let mounted = null;
 
@@ -44,6 +50,8 @@ const locked = () => !!(S.cfg && S.cfg.lock && deadlineMs() && Date.now() > dead
 const canWrite = (g) => isAdmin() || (myGroup() === g && !locked());
 const membersOf = (g) => Object.entries(S.users).filter(([, u]) => u.groupId === g).map(([id, u]) => ({ id, ...u }));
 const nameOf = (uid) => (S.users[uid] && S.users[uid].name) || '同學';
+const secOf = (g, k) => { const n = S.secs[g + '__' + k]; if (n) return n; const p = plan(g); return (p.sections && p.sections[k]) || {}; };
+const fullPlan = (g) => { const p = plan(g), sections = {}; SECS.forEach((s) => { const o = (p.sections && p.sections[s.k]) || {}; sections[s.k] = { ...o, text: S.imgsG === g ? secOf(g, s.k).text || '' : o.text || '' }; }); return { ...p, sections }; };
 const filledCount = (g) => SECS.filter((s) => hasContent(plan(g), s.k)).length;
 
 /* ---------- 登入 ---------- */
@@ -60,6 +68,7 @@ function renderLogin(mode = 'login') {
   mounted = null;
   shell(`<h1>${esc(COURSE.title)}<br>${esc(COURSE.subtitle)}</h1>
   <p>登入後加入你的組別，每週把簡報內容放進對應章節，隨時可匯出完整的商業計畫書 PPT。</p>
+  ${inApp ? '<div class="card login-card warnbox">你正在 App 內建的瀏覽器裡，Google 登入可能失敗。請點右上角「⋯」選擇「用瀏覽器開啟」，改用 Chrome 或 Safari。</div>' : ''}
   <div class="card login-card">
     <button class="google" id="g"><svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.5l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.3 13.6 17.6 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.4 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.8-6A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.4 2.3-6.4 0-11.7-4.1-13.6-9.8l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg>使用 Google 帳號登入</button>
     <div class="or"><span>或使用 Email</span></div>
@@ -101,7 +110,7 @@ function renderVerify() {
 }
 
 /* ---------- 資料訂閱 ---------- */
-function stopData() { S.unsubs.forEach((f) => f()); S.unsubs = []; if (S.imgUnsub) S.imgUnsub(); S.imgUnsub = null; S.imgsG = null; S.ready = false; S.cfg = undefined; S.plans = {}; S.users = {}; S.fb = {}; ED.key = null; mounted = null; }
+function stopData() { S.unsubs.forEach((f) => f()); S.unsubs = []; if (S.imgUnsub) S.imgUnsub(); if (S.secUnsub) S.secUnsub(); S.imgUnsub = S.secUnsub = null; S.imgsG = null; S.secs = {}; S.ready = false; S.cfg = undefined; S.plans = {}; S.users = {}; S.fb = {}; ED.key = null; mounted = null; }
 function startData() {
   stopData();
   $('#app').innerHTML = '<div class="band"><div class="wrap empty">載入中…</div></div>';
@@ -116,7 +125,14 @@ function startData() {
 function watchImgs(g) {
   if (S.imgsG === g) return;
   if (S.imgUnsub) S.imgUnsub();
-  S.imgsG = g; S.imgs = [];
+  if (S.secUnsub) S.secUnsub();
+  S.imgsG = g; S.imgs = []; S.secs = {};
+  S.secUnsub = onSnapshot(query(collection(db, 'secs'), where('g', '==', g)), (q) => {
+    const o = {}; q.forEach((d) => (o[d.id] = d.data())); S.secs = o;
+    const r = route();
+    if (r.t === 'group' && r.g === g && mounted === g && $('#editor')) syncEditor();
+    else if (r.t === 'doc' && r.g === g) render();
+  }, (e) => toast(errText(e)));
   S.imgUnsub = onSnapshot(query(collection(db, 'images'), where('gid', '==', g)), (q) => {
     S.imgs = q.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order || 0) - (b.order || 0));
     if (ED.key && ED.gid === g) drawImgs();
@@ -169,13 +185,15 @@ function renderSetup() {
 
 /* ---------- 加入組別 ---------- */
 function renderOnboard() {
+  // 別的同學加入時資料會更新：表單已在畫面上就只更新人數，不重建（否則正在輸入的姓名會被清掉）
+  if ($('#ob')) { $$('#ob [data-cnt]').forEach((e) => (e.textContent = membersOf(e.dataset.cnt).length + ' 人')); return; }
   const u = me() || {};
   $('#app').innerHTML = `<section class="band hero"><div class="wrap narrow"><h1>選擇你的組別</h1><p>填好姓名後選擇組別，同組同學就能一起編輯你們的商業計畫書。</p></div></section>
   <section class="band"><div class="wrap narrow"><form id="ob" class="card">
     <div class="row2"><div><label class="lbl" for="nm">姓名</label><input id="nm" required maxlength="30" value="${esc(u.name || (S.u.displayName || ''))}"></div>
     <div><label class="lbl" for="sid">學號 <small>選填</small></label><input id="sid" maxlength="20" value="${esc(u.sid || '')}"></div></div>
     <div class="lbl">組別</div>
-    <div class="pick">${groups().map((g) => `<label><input type="radio" name="gp" value="${esc(g.id)}" ${u.groupId === g.id ? 'checked' : ''}><span>${esc(g.name)}<small>${membersOf(g.id).length} 人</small></span></label>`).join('')}</div>
+    <div class="pick">${groups().map((g) => `<label><input type="radio" name="gp" value="${esc(g.id)}" ${u.groupId === g.id ? 'checked' : ''}><span>${esc(g.name)}<small data-cnt="${esc(g.id)}">${membersOf(g.id).length} 人</small></span></label>`).join('')}</div>
     <div class="bar"><span class="st">${locked() ? '已過截止時間，無法變更組別' : ''}</span><button class="pri" type="submit" ${locked() ? 'disabled' : ''}>加入</button></div></form></div></section>`;
   $('#ob').onsubmit = async (e) => { e.preventDefault(); const g = ($('input[name=gp]:checked') || {}).value; if (!g) { toast('請選擇組別'); return; } await saveMe($('#nm').value.trim(), $('#sid').value.trim(), g); };
 }
@@ -206,6 +224,7 @@ function renderHome() {
 
 /* ---------- 我的帳號 ---------- */
 function renderMe() {
+  if ($('#mf')) return;
   const u = me() || {};
   $('#app').innerHTML = `<section class="band hero"><div class="wrap narrow"><h1>我的帳號</h1><p>${esc(S.u.email)}</p></div></section>
   <section class="band"><div class="wrap narrow"><form id="mf" class="card">
@@ -246,7 +265,7 @@ function mountEditor(g, k) {
   if (ED.key && ED.key !== g + '/' + k) leaveEditor();
   const p = plan(g), w = canWrite(g);
   const sec = PARTS.find((x) => x.k === k), idx = SECS.findIndex((x) => x.k === k);
-  const d = (p.sections && p.sections[k]) || {};
+  const d = k === 'cover' ? {} : secOf(g, k);
   Object.assign(ED, { key: g + '/' + k, gid: g, k, writable: w, text: d.text || '', project: p.project || '', slogan: p.slogan || '', base: k === 'cover' ? p.coverAt || 0 : d.at || 0, rev: 0, saved: 0, saving: false, again: false, conflict: false });
   S.sec = k;
   const ro = (v) => `<div class="readtx">${esc(v) || '（尚未填寫）'}</div>`;
@@ -266,8 +285,8 @@ function mountEditor(g, k) {
   <div class="flag" id="conf" hidden>組員剛剛也更新了這一章。<br><button id="takeR">載入組員的版本</button><button id="keepM">保留我的版本並儲存</button></div>
   <div id="editor">${body}<div class="bar"><span class="st" id="st"></span></div></div><div id="fbbox"></div>`;
   if (w) {
-    if (k === 'cover') { const pj = $('#pj'), sl = $('#sl'); pj.value = ED.project; sl.value = ED.slogan; pj.oninput = () => { ED.project = pj.value; touch(); }; sl.oninput = () => { ED.slogan = sl.value; touch(); }; }
-    else { const t = $('#tx'); t.value = ED.text; grow(t); t.oninput = () => { ED.text = t.value; grow(t); touch(); }; }
+    if (k === 'cover') { const pj = $('#pj'), sl = $('#sl'); pj.value = ED.project; sl.value = ED.slogan; pj.oninput = () => { ED.project = pj.value; touch(); }; sl.oninput = () => { ED.slogan = sl.value; touch(); }; pj.onblur = sl.onblur = () => { if (dirty()) save(); }; }
+    else { const t = $('#tx'); t.value = ED.text; grow(t); t.oninput = () => { ED.text = t.value; grow(t); touch(); }; t.onblur = () => { if (dirty()) save(); }; }
     bindDrop();
   }
   drawImgs(); drawMeta(); drawFb();
@@ -276,11 +295,11 @@ const dropHTML = () => `<div class="drop" id="drop">截圖後在此頁按 <b>Ctr
 function grow(t) { t.style.height = 'auto'; t.style.height = Math.max(280, t.scrollHeight + 4) + 'px'; }
 const setSt = (m) => { const e = $('#st'); if (e) e.textContent = m; };
 const dirty = () => ED.rev !== ED.saved;
-function touch() { ED.rev++; setSt('尚未儲存…'); clearTimeout(ED.timer); ED.timer = setTimeout(() => save(), 1800); }
+function touch() { ED.rev++; setSt('尚未儲存…'); clearTimeout(ED.timer); ED.timer = setTimeout(() => save(), 3500); }
 function drawMeta() {
   if (!ED.key || ED.saving) return;
   const p = plan(ED.gid);
-  const d = ED.k === 'cover' ? { at: p.coverAt, by: p.coverBy } : (p.sections && p.sections[ED.k]) || {};
+  const d = ED.k === 'cover' ? { at: p.coverAt, by: p.coverBy } : secOf(ED.gid, ED.k);
   setSt(d.at ? `最後更新：${nameOf(d.by)}・${fmtAt(d.at)}${ED.writable ? '・輸入後自動儲存' : ''}` : ED.writable ? '輸入後自動儲存' : '');
 }
 async function save(force) {
@@ -290,11 +309,15 @@ async function save(force) {
   if (ED.saving) { ED.again = true; return; }
   ED.saving = true; setSt('儲存中…');
   const { key, gid, k, rev } = ED, at = Date.now();
-  const data = k === 'cover'
-    ? { project: ED.project.trim().slice(0, 40), slogan: ED.slogan.trim().slice(0, 60), coverAt: at, coverBy: S.u.uid }
-    : { sections: { [k]: { text: ED.text.slice(0, 40000), at, by: S.u.uid } } };
   try {
-    await setDoc(doc(db, 'plans', gid), { ...data, updatedAt: at }, { merge: true });
+    if (k === 'cover') {
+      await setDoc(doc(db, 'plans', gid), { project: ED.project.trim().slice(0, 40), slogan: ED.slogan.trim().slice(0, 60), coverAt: at, coverBy: S.u.uid, updatedAt: at }, { merge: true });
+    } else {
+      const text = ED.text.slice(0, 40000);
+      await setDoc(doc(db, 'secs', gid + '__' + k), { g: gid, k, text, at, by: S.u.uid });
+      const filled = !!text.trim(), p = plan(gid);
+      if (!p.filled || p.filled[k] !== filled) await setDoc(doc(db, 'plans', gid), { filled: { [k]: filled }, updatedAt: at }, { merge: true });
+    }
     if (ED.key === key) { ED.base = at; ED.saved = rev; ED.saving = false; setSt('已儲存 ' + fmtAt(at)); }
   } catch (e) { ED.saving = false; setSt(errText(e) + '（內容仍在畫面上）'); }
   ED.saving = false;
@@ -306,9 +329,10 @@ function syncEditor() {
   if (!ED.key) return;
   if (canWrite(ED.gid) !== ED.writable && !dirty()) return mountEditor(ED.gid, ED.k);
   const p = plan(ED.gid);
-  const d = ED.k === 'cover' ? { at: p.coverAt || 0, by: p.coverBy } : (p.sections && p.sections[ED.k]) || {};
+  const d = ED.k === 'cover' ? { at: p.coverAt || 0, by: p.coverBy, project: p.project, slogan: p.slogan } : secOf(ED.gid, ED.k);
   if ((d.at || 0) === ED.base || ED.saving) return drawMeta();
-  if (!dirty() || !ED.writable) { mountEditor(ED.gid, ED.k); return; }
+  if (!ED.writable) { mountEditor(ED.gid, ED.k); return; }
+  if (!dirty()) { loadInPlace(d); return; }
   if (d.by !== S.u.uid) {
     ED.conflict = true; clearTimeout(ED.timer); $('#conf').hidden = false;
     $('#takeR').onclick = () => { ED.conflict = false; mountEditor(ED.gid, ED.k); };
@@ -316,11 +340,22 @@ function syncEditor() {
   }
 }
 
+// 把組員的新版本放進輸入框，但不重建畫面、不移動游標
+function loadInPlace(d) {
+  ED.base = d.at || 0; ED.conflict = false; const c = $('#conf'); if (c) c.hidden = true;
+  const put = (el, v) => { if (!el || el.value === v) return; const f = document.activeElement === el, a = el.selectionStart, b = el.selectionEnd; el.value = v; if (f) { try { el.setSelectionRange(Math.min(a, v.length), Math.min(b, v.length)); } catch (e) {} } };
+  if (ED.k === 'cover') { ED.project = d.project || ''; ED.slogan = d.slogan || ''; put($('#pj'), ED.project); put($('#sl'), ED.slogan); }
+  else { ED.text = d.text || ''; const t = $('#tx'); put(t, ED.text); if (t) grow(t); }
+  drawMeta();
+}
+
 /* ---------- 圖片 ---------- */
 function drawImgs() {
   const el = $('#imgs'); if (!el || !ED.key) return;
   if (el.contains(document.activeElement) && document.activeElement.classList.contains('cap')) return;
   const list = imgsOf(ED.k), w = ED.writable;
+  const sig = ED.key + '|' + w + '|' + list.map((m) => m.id + ':' + (m.caption || '') + ':' + m.order).join(',');
+  if (el.dataset.sig === sig) return; el.dataset.sig = sig;
   el.innerHTML = list.length ? list.map((m, i) => `<figure data-id="${esc(m.id)}"><div class="ph"><img src="${esc(m.data)}" alt="${esc(m.caption || '圖片')}"></div>
     ${w ? `<input class="cap" maxlength="60" placeholder="圖說（選填）" value="${esc(m.caption || '')}">
     <div class="ops">${ED.k !== 'cover' ? `<button data-mv="-1" ${i === 0 ? 'disabled' : ''} aria-label="往前">←</button><button data-mv="1" ${i === list.length - 1 ? 'disabled' : ''} aria-label="往後">→</button>` : ''}<button data-del class="del">刪除</button></div>` : m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`).join('') : '<div class="note">（尚無圖片）</div>';
@@ -421,7 +456,7 @@ function blocksHTML(text) {
   }).join('');
 }
 function renderDoc(g) {
-  const p = plan(g), ms = membersOf(g).map((m) => m.name), cov = imgsOf('cover')[0];
+  const p = fullPlan(g), ms = membersOf(g).map((m) => m.name), cov = imgsOf('cover')[0];
   const secs = SECS.map((s, i) => {
     if (!hasContent(p, s.k)) return `<section class="dsec empty-sec" id="d-${s.k}"><div class="dnum">${num(i)}</div><h2>${esc(s.t)}<small>${esc(s.en)}</small></h2><p class="note">（尚未填寫）</p></section>`;
     const im = imgsOf(s.k);
@@ -443,8 +478,9 @@ async function doExport(g) {
   const b = $('#xp'); b.disabled = true; b.textContent = '產生中…';
   try {
     let images = S.imgsG === g ? S.imgs : (await getDocs(query(collection(db, 'images'), where('gid', '==', g)))).docs.map((d) => ({ id: d.id, ...d.data() }));
-    const p = plan(g);
-    await exportPptx({ course: COURSE, groupName: grp(g).name, plan: { ...p, sections: p.sections || {} }, members: membersOf(g).map((m) => m.name), images, fileName: `${(p.project || grp(g).name).replace(/[\\/:*?"<>|]/g, '')}_商業計畫書.pptx` });
+    if (S.imgsG !== g) watchImgs(g);
+    const p = fullPlan(g);
+    await exportPptx({ course: COURSE, groupName: grp(g).name, plan: p, members: membersOf(g).map((m) => m.name), images, fileName: `${(p.project || grp(g).name).replace(/[\\/:*?"<>|]/g, '')}_商業計畫書.pptx` });
     toast('PPT 已下載');
   } catch (e) { console.error(e); toast('匯出失敗：' + (e.message || e)); }
   b.disabled = false; b.textContent = '匯出 PPT';

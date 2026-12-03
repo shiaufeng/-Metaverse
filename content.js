@@ -47,7 +47,11 @@ export function parseBlocks(text) {
   return out;
 }
 
+// 該章是否已有內容：新版看 filled 旗標，舊版資料看 sections 內的文字；圖片數量存在 sections.<章>.img
 export const hasContent = (plan, k) => {
-  const s = plan && plan.sections && plan.sections[k];
-  return !!(s && ((s.text && s.text.trim()) || (s.img > 0)));
+  if (!plan) return false;
+  const s = (plan.sections && plan.sections[k]) || {};
+  const f = plan.filled && plan.filled[k];
+  const t = f !== undefined ? f : !!(s.text && s.text.trim());
+  return !!(t || s.img > 0);
 };
