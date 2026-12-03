@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 老師 Email 名單：請與 firebase-config.js 的 ADMIN_EMAILS 保持一致（全部小寫）
+    function adminEmails() { return ['shiaufeng68@gmail.com']; }
+
+    function verified() { return request.auth != null && request.auth.token.email_verified == true; }
+    function isAdmin() { return verified() && request.auth.token.email.lower() in adminEmails(); }
+    function cfg() { return get(/databases/$(database)/documents/config/main).data; }
+    // 未勾選「截止後鎖定」或尚未截止 → 可編輯
+    function editable() {
+      let c = cfg();
+      return c.get('lock', false) == false || c.get('deadlineAt', null) == null || request.time < c.deadlineAt;
+    }
+    function myGroup() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.groupId; }
+
+    match /config/{id} {
+      allow read: if verified();
+      allow write: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if verified();
+      allow write: if isAdmin();
+      allow create, update: if verified() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'sid', 'email', 'groupId', 'at'])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.name is string && request.resource.data.name.size() <= 30
+        && (resource == null || resource.data.groupId == request.resource.data.groupId || editable());
+    }
+
+    match /plans/{gid} {
+      allow read: if verified();
+      allow write: if isAdmin();
+      allow create, update: if verified() && myGroup() == gid && editable();
+    }
+
+    match /images/{id} {
+      allow read: if verified();
+      allow write: if isAdmin();
+      allow create: if verified() && request.resource.data.gid == myGroup() && editable()
+        && request.resource.data.data is string && request.resource.data.data.size() < 900000;
+      allow update: if verified() && resource.data.gid == myGroup() && editable()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['caption', 'order']);
+      allow delete: if verified() && resource.data.gid == myGroup() && editable();
+    }
+
+    match /feedback/{gid} {
+      allow read: if verified();
+      allow write: if isAdmin();
+    }
+  }
+}
